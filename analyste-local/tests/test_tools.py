@@ -3,8 +3,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mistralai import agents
-
 import main
 
 
@@ -69,16 +67,26 @@ class CsvToolsTest(unittest.TestCase):
         self.assertIn("| salaire | integer | 0 | 4 |", report)
 
     def test_rejects_path_outside_data_dir(self) -> None:
-        with self.assertRaises(agents.ToolError):
+        with self.assertRaises(main.CsvError):
             main.load_csv("../secret.csv")
 
     def test_requires_loaded_csv(self) -> None:
-        with self.assertRaises(agents.ToolError):
+        with self.assertRaises(main.CsvError):
             main.describe_columns()
 
-    def test_uses_ollama_without_programmatic_tool_calling(self) -> None:
-        self.assertEqual(main.agent.completion.type, "ollama")
-        self.assertFalse(main.agent.builtins.programmatic_tool_calling)
+    def test_offline_commands(self) -> None:
+        output = main.run_command("load employees.csv")
+        self.assertIn("Fichier : employees.csv", output)
+        output = main.run_command("describe")
+        self.assertIn("salaire", output)
+        output = main.run_command("filter departement equals Paris")
+        self.assertIn("2 ligne(s) trouvée(s) sur 4", output)
+        output = main.run_command("aggregate nom salaire sum")
+        self.assertIn("Alice | 2500 | 2", output)
+        self.assertIsNone(main.run_command("quit"))
+
+    def test_help(self) -> None:
+        self.assertIn("aggregate", main.run_command("help"))
 
 
 if __name__ == "__main__":

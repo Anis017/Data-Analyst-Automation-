@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
+import shlex
+import sys
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from mistralai import agents
+
+class CsvError(Exception):
+    """Erreur attendue lors de l'utilisation de l'analyseur CSV."""
 
 
 @dataclass
@@ -29,11 +34,11 @@ def _resolve_csv(file_name: str) -> Path:
     data_dir = _data_dir()
     candidate = (data_dir / Path(file_name).expanduser()).resolve()
     if not candidate.is_relative_to(data_dir):
-        raise agents.ToolError("Le fichier doit rester dans le dossier DATA_DIR.")
+        raise CsvError("Le fichier doit rester dans le dossier DATA_DIR.")
     if candidate.suffix.lower() != ".csv":
-        raise agents.ToolError("Seuls les fichiers .csv sont acceptés.")
+        raise CsvError("Seuls les fichiers .csv sont acceptés.")
     if not candidate.is_file():
-        raise agents.ToolError(f"Fichier introuvable : {file_name}")
+        raise CsvError(f"Fichier introuvable : {file_name}")
     return candidate
 
 
@@ -47,17 +52,17 @@ def _read_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
             dialect = csv.excel
         reader = csv.DictReader(handle, dialect=dialect)
         if not reader.fieldnames:
-            raise agents.ToolError("Le CSV ne contient pas de ligne d'en-tête.")
+            raise CsvError("Le CSV ne contient pas de ligne d'en-tête.")
         columns = [name.strip() for name in reader.fieldnames]
         if any(not name for name in columns):
-            raise agents.ToolError("Le CSV contient une colonne sans nom.")
+            raise CsvError("Le CSV contient une colonne sans nom.")
         if len(set(columns)) != len(columns):
-            raise agents.ToolError("Le CSV contient des noms de colonnes dupliqués.")
+            raise CsvError("Le CSV contient des noms de colonnes dupliqués.")
         reader.fieldnames = columns
         rows = []
         for row in reader:
             if None in row:
-                raise agents.ToolError("Une ligne contient plus de valeurs que d'en-têtes.")
+                raise CsvError("Une ligne contient plus de valeurs que d'en-têtes.")
             clean_row = {column: (row.get(column) or "").strip() for column in columns}
             if any(clean_row.values()):
                 rows.append(clean_row)
@@ -103,14 +108,14 @@ def _infer_type(values: list[str]) -> str:
 
 def _require_data() -> CsvData:
     if _current_data is None:
-        raise agents.ToolError("Chargez d'abord un fichier CSV avec load_csv.")
+        raise CsvError("Chargez d'abord un fichier CSV avec load.")
     return _current_data
 
 
 def _require_column(data: CsvData, column: str) -> None:
     if column not in data.columns:
         available = ", ".join(data.columns)
-        raise agents.ToolError(f"Colonne inconnue : {column}. Colonnes disponibles : {available}")
+        raise CsvError(f"Colonne inconnue : {column}. Colonnes disponibles : {available}")
 
 
 def _quality(data: CsvData) -> tuple[int, int]:
@@ -150,7 +155,7 @@ def _matches(cell: str, operator: str, value: str) -> bool:
     left_number = _as_float(cell)
     right_number = _as_float(value)
     if left_number is None or right_number is None:
-        raise agents.ToolError(f"L'opérateur {operator} nécessite des valeurs numériques.")
+        raise CsvError(f"L'opérateur {operator} nécessite des valeurs numériques.")
     if operator == "greater_than":
         return left_number > right_number
     if operator == "less_than":
@@ -168,7 +173,6 @@ def _clean_number(value: float | int) -> int | float:
     return value
 
 
-@agents.tool(model_access="direct")
 def load_csv(file_name: str) -> dict:
     """Charge un fichier CSV depuis DATA_DIR et retourne son résumé qualité."""
     global _current_data
@@ -185,15 +189,13 @@ def load_csv(file_name: str) -> dict:
     }
 
 
-@agents.tool(model_access="direct")
 def describe_columns() -> list[dict]:
-    """Décrit les colonnes du CSV courant : type, valeurs manquantes, uniques et exemples."""
+    """Décrit les colonnes du CSV courant."""
     return _column_description(_require_data())
 
 
-@agents.tool(model_access="direct")
 def filter_rows(column: str, operator: str, value: str) -> dict:
-    """Filtre les lignes courantes. Opérateurs : equals, not_equals, contains, greater_than, less_than, greater_or_equal, less_or_equal."""
+    """Filtre les lignes courantes avec un opérateur fixe."""
     data = _require_data()
     _require_column(data, column)
     allowed = {
@@ -206,7 +208,7 @@ def filter_rows(column: str, operator: str, value: str) -> dict:
         "less_or_equal",
     }
     if operator not in allowed:
-        raise agents.ToolError(f"Opérateur inconnu : {operator}")
+        raise CsvError(f"Opérateur inconnu : {operator}")
     matched = [row for row in data.current_rows if _matches(row[column], operator, value)]
     condition = f"{column} {operator} {value}"
     data.filter_description = (
@@ -221,7 +223,6 @@ def filter_rows(column: str, operator: str, value: str) -> dict:
     }
 
 
-@agents.tool(model_access="direct")
 def clear_filter() -> dict:
     """Supprime les filtres courants et recharge toutes les lignes du CSV."""
     data = _require_data()
@@ -230,14 +231,13 @@ def clear_filter() -> dict:
     return {"rows": len(data.current_rows)}
 
 
-@agents.tool(model_access="direct")
 def aggregate_by_group(group_column: str, value_column: str, aggregation: str = "sum") -> list[dict]:
-    """Agrège une colonne par groupe sur les lignes courantes. Agregations : sum, avg, min, max, count."""
+    """Agrège une colonne par groupe sur les lignes courantes."""
     data = _require_data()
     _require_column(data, group_column)
     _require_column(data, value_column)
     if aggregation not in {"sum", "avg", "min", "max", "count"}:
-        raise agents.ToolError(f"Agrégation inconnue : {aggregation}")
+        raise CsvError(f"Agrégation inconnue : {aggregation}")
     groups: dict[str, list[dict[str, str]]] = {}
     for row in data.current_rows:
         groups.setdefault(row[group_column], []).append(row)
@@ -251,12 +251,12 @@ def aggregate_by_group(group_column: str, value_column: str, aggregation: str = 
             for value in values:
                 number = _as_float(value)
                 if number is None:
-                    raise agents.ToolError(
+                    raise CsvError(
                         f"La colonne {value_column} contient une valeur non numérique : {value}"
                     )
                 numbers.append(number)
             if not numbers:
-                raise agents.ToolError(f"Aucune valeur numérique dans {value_column} pour le groupe {group}")
+                raise CsvError(f"Aucune valeur numérique dans {value_column} pour le groupe {group}")
             if aggregation == "sum":
                 result = sum(numbers)
             elif aggregation == "avg":
@@ -275,9 +275,8 @@ def aggregate_by_group(group_column: str, value_column: str, aggregation: str = 
     return sorted(results, key=lambda item: item["group"])
 
 
-@agents.tool(model_access="direct")
 def create_report() -> str:
-    """Crée un rapport Markdown du CSV courant avec qualité et description des colonnes."""
+    """Crée un rapport Markdown du CSV courant."""
     data = _require_data()
     missing, duplicates = _quality(data)
     lines = [
@@ -302,24 +301,135 @@ def create_report() -> str:
     return "\n".join(lines)
 
 
-model = os.environ.get("OLLAMA_MODEL", "llama3.2")
-completion = {
-    "type": "ollama",
-    "model": model,
-    "base_url": os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"),
-}
+def _usage() -> str:
+    return "\n".join(
+        [
+            "Commandes :",
+            "  load <fichier.csv>",
+            "  describe",
+            "  filter <colonne> <operateur> <valeur>",
+            "  clear",
+            "  aggregate <colonne_groupe> <colonne_valeur> [sum|avg|min|max|count]",
+            "  report",
+            "  quit",
+            "",
+            "Opérateurs : equals, not_equals, contains, greater_than, less_than, greater_or_equal, less_or_equal.",
+        ]
+    )
 
-agent = agents.Agent(
-    model=model,
-    completion=completion,
-    name="analyste-local",
-    instructions=(
-        "Tu es un analyste de données local. Réponds en français. "
-        "Utilise exclusivement les outils fournis pour charger et analyser les CSV. "
-        "Ne donne jamais de résultat chiffré sans avoir utilisé un outil. "
-        "Après load_csv, utilise describe_columns avant de filtrer ou d'agréger. "
-        "Signale les erreurs au lieu d'inventer des données."
-    ),
-    tools=[load_csv, describe_columns, filter_rows, clear_filter, aggregate_by_group, create_report],
-    builtins=agents.Builtins.none(),
-)
+
+def _format_load(result: dict) -> str:
+    return "\n".join(
+        [
+            f"Fichier : {result['file']}",
+            f"Lignes : {result['rows']}",
+            f"Colonnes : {', '.join(result['columns'])}",
+            f"Valeurs manquantes : {result['missing_values']}",
+            f"Lignes dupliquées : {result['duplicate_rows']}",
+        ]
+    )
+
+
+def _format_description(items: list[dict]) -> str:
+    lines = ["| Colonne | Type | Manquantes | Uniques | Exemples |", "| --- | --- | ---: | ---: | --- |"]
+    for item in items:
+        samples = ", ".join(item["samples"]) or "—"
+        lines.append(
+            f"| {item['column']} | {item['type']} | {item['missing']} | {item['unique']} | {samples} |"
+        )
+    return "\n".join(lines)
+
+
+def _format_filter(result: dict) -> str:
+    lines = [f"{result['matched_rows']} ligne(s) trouvée(s) sur {result['total_rows']}."]
+    lines.extend(json.dumps(row, ensure_ascii=False) for row in result["rows"])
+    if result["truncated"]:
+        lines.append("... résultats tronqués à 20 lignes ...")
+    return "\n".join(lines)
+
+
+def _format_aggregation(items: list[dict]) -> str:
+    lines = ["Groupe | Valeur | Lignes"]
+    lines.extend(f"{item['group']} | {item['value']} | {item['row_count']}" for item in items)
+    return "\n".join(lines)
+
+
+def _require_arg_count(parts: list[str], count: int, usage: str) -> None:
+    if len(parts) != count:
+        raise CsvError(f"Usage : {usage}")
+
+
+def run_command_parts(parts: list[str]) -> str | None:
+    if not parts:
+        return ""
+    command = parts[0].lower()
+    if command in {"quit", "exit"}:
+        _require_arg_count(parts, 1, "quit")
+        return None
+    if command in {"help", "?"}:
+        _require_arg_count(parts, 1, "help")
+        return _usage()
+    if command in {"load", "load_csv"}:
+        _require_arg_count(parts, 2, "load <fichier.csv>")
+        return _format_load(load_csv(parts[1]))
+    if command in {"describe", "describe_columns"}:
+        _require_arg_count(parts, 1, "describe")
+        return _format_description(describe_columns())
+    if command in {"filter", "filter_rows"}:
+        if len(parts) < 4:
+            raise CsvError("Usage : filter <colonne> <operateur> <valeur>")
+        result = filter_rows(parts[1], parts[2], " ".join(parts[3:]))
+        return _format_filter(result)
+    if command in {"clear", "clear_filter"}:
+        _require_arg_count(parts, 1, "clear")
+        return f"Filtres supprimés. Lignes chargées : {clear_filter()['rows']}"
+    if command in {"aggregate", "aggregate_by_group"}:
+        if len(parts) not in {3, 4}:
+            raise CsvError("Usage : aggregate <colonne_groupe> <colonne_valeur> [sum|avg|min|max|count]")
+        aggregation = parts[3] if len(parts) == 4 else "sum"
+        return _format_aggregation(aggregate_by_group(parts[1], parts[2], aggregation))
+    if command in {"report", "create_report"}:
+        _require_arg_count(parts, 1, "report")
+        return create_report()
+    raise CsvError(f"Commande inconnue : {command}. Tapez 'help' pour voir les commandes.")
+
+
+def run_command(line: str) -> str | None:
+    try:
+        parts = shlex.split(line)
+    except ValueError as exc:
+        raise CsvError(f"Commande invalide : {exc}") from exc
+    return run_command_parts(parts)
+
+
+def main() -> None:
+    if len(sys.argv) > 1:
+        try:
+            output = run_command_parts(sys.argv[1:])
+        except CsvError as exc:
+            print(f"Erreur : {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        if output is not None:
+            print(output)
+        return
+
+    print("Analyste CSV local — tapez 'help' pour voir les commandes ou 'quit' pour quitter.")
+    while True:
+        try:
+            line = input("analyste> ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            break
+        try:
+            output = run_command(line)
+        except CsvError as exc:
+            print(f"Erreur : {exc}")
+            continue
+        if output is None:
+            break
+        if output:
+            print(output)
+
+
+if __name__ == "__main__":
+    main()
