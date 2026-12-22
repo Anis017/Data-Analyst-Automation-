@@ -302,8 +302,16 @@ def create_report() -> str:
     return "\n".join(lines)
 
 
+model = os.environ.get("OLLAMA_MODEL", "llama3.2")
+completion = {
+    "type": "ollama",
+    "model": model,
+    "base_url": os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"),
+}
+
 agent = agents.Agent(
-    model="mistral-large-latest",
+    model=model,
+    completion=completion,
     name="analyste-local",
     instructions=(
         "Tu es un analyste de données local. Réponds en français. "
@@ -313,4 +321,5 @@ agent = agents.Agent(
         "Signale les erreurs au lieu d'inventer des données."
     ),
     tools=[load_csv, describe_columns, filter_rows, clear_filter, aggregate_by_group, create_report],
+    builtins=agents.Builtins.none(),
 )

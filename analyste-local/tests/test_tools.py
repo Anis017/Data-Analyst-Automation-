@@ -76,6 +76,10 @@ class CsvToolsTest(unittest.TestCase):
         with self.assertRaises(agents.ToolError):
             main.describe_columns()
 
+    def test_uses_ollama_without_programmatic_tool_calling(self) -> None:
+        self.assertEqual(main.agent.completion.type, "ollama")
+        self.assertFalse(main.agent.builtins.programmatic_tool_calling)
+
 
 if __name__ == "__main__":
     unittest.main()

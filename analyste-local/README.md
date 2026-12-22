@@ -1,6 +1,6 @@
 # analyste-local
 
-Première version locale d’un assistant d’analyse de données avec le [Mistral Agents SDK](https://docs.mistral.ai/studio/agents/overview).
+Première version locale d’un assistant d’analyse de données avec le [Mistral Agents SDK](https://docs.mistral.ai/studio/agents/overview) et **Ollama** pour un modèle open source exécuté sur votre PC.
 
 Cet MVP fonctionne avec des fichiers CSV situés sur votre PC. Il n’utilise ni sandbox ni exécution de code arbitraire : le modèle ne peut appeler que les outils Python fixes définis dans `main.py`.
 
@@ -18,26 +18,51 @@ Cet MVP fonctionne avec des fichiers CSV situés sur votre PC. Il n’utilise ni
 - Python 3.12 ou supérieur ;
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) ;
 - le [CLI Mistral](https://docs.mistral.ai/studio/mistral-cli#install) ;
-- une clé API Mistral avec un quota actif, configurée localement dans `.env` ou dans votre shell.
+- [Ollama](https://ollama.com/) installé, avec un modèle compatible avec les appels d’outils.
 
-Ne communiquez jamais votre clé API dans une conversation et ne la commitez pas. `.env` est déjà exclu par `.gitignore`.
+Exemple avec `llama3.2` :
+
+```bash
+ollama pull llama3.2
+ollama serve
+```
+
+Laissez `ollama serve` actif dans un terminal. **Aucune clé API Mistral n’est nécessaire pour Ollama.**
+
+## Configuration
+
+- `DATA_DIR` : dossier contenant les CSV, par défaut `data` ;
+- `OLLAMA_MODEL` : modèle Ollama, par défaut `llama3.2` ;
+- `OLLAMA_BASE_URL` : adresse du serveur Ollama, par défaut `http://localhost:11434`.
 
 ## Utilisation locale
 
-Depuis ce dossier :
+### PowerShell sous Windows
+
+Depuis le dossier `analyste-local/` :
+
+```powershell
+New-Item -ItemType Directory -Force data | Out-Null
+Copy-Item -Force examples/exemple.csv data/exemple.csv
+$env:DATA_DIR = Join-Path (Get-Location).Path 'data'
+$env:OLLAMA_MODEL = 'llama3.2'
+$env:OLLAMA_BASE_URL = 'http://localhost:11434'
+uv run agents info
+uv run agents chat
+```
+
+### Bash sous macOS ou Linux
+
+Depuis le dossier `analyste-local/` :
 
 ```bash
 mkdir -p data
 cp examples/exemple.csv data/exemple.csv
 export DATA_DIR="$PWD/data"
+export OLLAMA_MODEL="llama3.2"
+export OLLAMA_BASE_URL="http://localhost:11434"
 uv run agents info
 uv run agents chat
-```
-
-Si vous utilisez `.env`, ajoutez-y `MISTRAL_API_KEY` et lancez plutôt :
-
-```bash
-uv run --env-file .env agents chat
 ```
 
 Dans le chat, vous pouvez par exemple demander :
@@ -60,6 +85,7 @@ uv run python -m unittest discover -s tests -v
 
 ## Limites du MVP
 
+- Ollama et le modèle doivent être installés sur votre PC ;
 - le fichier courant est conservé en mémoire pendant le processus de chat local ;
 - les jointures, le nettoyage avancé, les visualisations et les tâches planifiées ne sont pas encore implémentés ;
 - ce MVP est prévu pour un usage personnel en local, pas pour un service multi-utilisateurs.
